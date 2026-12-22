@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `doctor` reports snapshot and report write errors and serializes a shared snapshot only once.
+- Bootstrap stops and returns the failing module's exit code. CLI setup records the installed Scoop location before installing packages and only adds Extras when requested.
+- Profile and privacy rollback previews no longer apply changes.
+
 ## v1.1.0 — 2026-12-19
 
 **Rust core — no Python required.**

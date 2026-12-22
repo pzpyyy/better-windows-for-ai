@@ -33,6 +33,10 @@ if ($Restore) {
         Write-Warning "No HKCU privacy snapshot found at $snapshotFile"
         exit 1
     }
+    if ($DryRun) {
+        Write-Host "[DRY-RUN] Would restore HKCU privacy settings and task state from $snapshotFile." -ForegroundColor Yellow
+        exit 0
+    }
     $saved = [System.IO.File]::ReadAllText($snapshotFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     $regList = if ($saved.registry) { $saved.registry } else { $saved }
     foreach ($entry in $regList) {

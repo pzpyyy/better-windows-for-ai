@@ -52,6 +52,10 @@ if ($Rollback) {
     if (-not $latest) { Write-Warning "No backup folders found."; exit 1 }
     $manifestPath = Join-Path $latest.FullName 'manifest.json'
     $manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($DryRun) {
+        Write-Host "[DRY-RUN] Would restore PowerShell profiles from $($latest.Name)." -ForegroundColor Yellow
+        exit 0
+    }
     foreach ($item in $manifest.entries) {
         if ($item.existed) {
             Copy-Item -Path (Join-Path $latest.FullName $item.backup_file) -Destination $item.target -Force

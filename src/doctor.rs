@@ -317,6 +317,13 @@ fn arg_val(args: &[String], i: &mut usize) -> Option<String> {
     }
 }
 
+fn write_output(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, content)
+}
+
 /// `baw doctor [--json] [--save-before] [--save-after] [--report PATH] [--state-dir DIR]`
 pub fn run(args: &[String]) -> i32 {
     let mut as_json = false;
@@ -342,13 +349,23 @@ pub fn run(args: &[String]) -> i32 {
     let snap = collect_snapshot(&state);
     let snap_dir = state.join("snapshots");
 
-    if save_before {
-        let _ = fs::create_dir_all(&snap_dir);
-        let _ = fs::write(snap_dir.join("before.json"), serde_json::to_string_pretty(&snap).unwrap_or_default());
-    }
-    if save_after {
-        let _ = fs::create_dir_all(&snap_dir);
-        let _ = fs::write(snap_dir.join("after.json"), serde_json::to_string_pretty(&snap).unwrap_or_default());
+    if save_before || save_after {
+        let snapshot_text = match serde_json::to_string_pretty(&snap) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("[ERR] doctor: could not serialize snapshot: {error}");
+                return 1;
+            }
+        };
+        for (enabled, name) in [(save_before, "before.json"), (save_after, "after.json")] {
+            if enabled {
+                let path = snap_dir.join(name);
+                if let Err(error) = write_output(&path, &snapshot_text) {
+                    eprintln!("[ERR] doctor: could not write {}: {error}", path.display());
+                    return 1;
+                }
+            }
+        }
     }
     if !report.is_empty() {
         let before = read_text_lossy(&snap_dir.join("before.json"))
@@ -356,10 +373,10 @@ pub fn run(args: &[String]) -> i32 {
             .unwrap_or_else(|| snap.clone());
         let md = render_comparison_markdown(&before, &snap);
         let out = PathBuf::from(&report);
-        if let Some(parent) = out.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Err(error) = write_output(&out, &md) {
+            eprintln!("[ERR] doctor: could not write {}: {error}", out.display());
+            return 1;
         }
-        let _ = fs::write(&out, md);
     }
 
     if as_json {

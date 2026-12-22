@@ -83,6 +83,7 @@ foreach ($entry in $Modules) {
 }
 
 foreach ($m in $flatModules) {
+    $global:LASTEXITCODE = 0
     if ($psModMap.ContainsKey($m)) {
         $target = Join-Path $repoRoot $psModMap[$m]
         Write-Host "`n=== Running module: $m ===" -ForegroundColor Cyan
@@ -94,6 +95,10 @@ foreach ($m in $flatModules) {
         Write-Host "`n=== Running module: agent-sync ===" -ForegroundColor Cyan
         if ($DryRun) { & $baw agent-sync sync --dry-run } else { & $baw agent-sync sync }
     } else {
-        Write-Warning "Unknown module: $m (valid: cli, search, os-unlock, mac-feel, zones, privacy, agent-sync)"
+        Write-Error "Unknown module: $m (valid: cli, search, os-unlock, mac-feel, zones, privacy, agent-sync)"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Module '$m' failed (exit code $LASTEXITCODE)."
+        exit $LASTEXITCODE
     }
 }

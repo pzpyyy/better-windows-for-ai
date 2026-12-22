@@ -80,15 +80,8 @@ if (($env:PATH -split ';') -notcontains $shimsDir) {
     $env:PATH = "$shimsDir;$env:PATH"
 }
 
-& scoop config aria2-enabled false | Out-Null
-$buckets = & scoop bucket list 2>$null
-if (-not ($buckets -match 'extras')) {
-    & scoop bucket add extras
-}
-
-foreach ($pkg in $Packages) {
-    Write-Host "[01-cli-scoop] Ensuring $pkg ..." -ForegroundColor Green
-    & scoop install $pkg
+if (-not (Test-Path -LiteralPath $scoopShim -PathType Leaf)) {
+    throw "Scoop installation did not create $scoopShim"
 }
 
 if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
@@ -103,5 +96,22 @@ if (Test-Path $cfgPath) {
 $cfg['scoop_dir'] = $ScoopDir
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($cfgPath, (($cfg | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
+
+& $scoopShim config aria2-enabled false | Out-Null
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($Packages -match '^extras/') {
+    $buckets = & $scoopShim bucket list
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not ($buckets -match '^extras\s')) {
+        & $scoopShim bucket add extras
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+}
+
+foreach ($pkg in $Packages) {
+    Write-Host "[01-cli-scoop] Ensuring $pkg ..." -ForegroundColor Green
+    & $scoopShim install $pkg
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 Write-Host "[OK] 01-cli-scoop completed." -ForegroundColor Green
