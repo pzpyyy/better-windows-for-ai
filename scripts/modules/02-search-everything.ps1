@@ -164,33 +164,47 @@ if ($existingEv.found) {
     Write-Host "[INFO] Detected existing Everything installation: $($existingEv.exe) — reusing it (skipping Scoop extras/everything to avoid version/service conflict)." -ForegroundColor Yellow
     if (-not (Get-Command es -ErrorAction SilentlyContinue)) {
         & scoop install main/everything-cli
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
         Write-Host "[OK] es CLI already available on PATH." -ForegroundColor Green
     }
     $esCmd = Get-Command es -ErrorAction SilentlyContinue
-    if ($esCmd) {
-        $probeOut = & $esCmd.Source -get-result-count 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($probeOut -match '^\d+$')) {
-            Write-Host "[OK] Verified Everything IPC ready ($probeOut indexed items)." -ForegroundColor Green
-        } elseif ($existingEv.is_15) {
-            Write-Host "[WARN] es IPC probe failed against Everything 1.5. Either pass '-instance 1.5a' or disable alpha_instance in Everything 1.5." -ForegroundColor Yellow
-        } else {
-            Write-Host "[WARN] es IPC probe did not respond ($probeOut). Ensure Everything tray client is running." -ForegroundColor Yellow
-        }
+    if (-not $esCmd) {
+        Write-Error '[ERR] Everything CLI install completed but es is not available on PATH.'
+        exit 1
+    }
+    if (-not (Get-Process -Name 'Everything' -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $existingEv.exe -ArgumentList '-startup' -WindowStyle Hidden
+        Start-Sleep -Seconds 2
+    }
+    $probeOut = & $esCmd.Source -get-result-count 2>&1
+    if ($LASTEXITCODE -eq 0 -and ($probeOut -match '^\d+$')) {
+        Write-Host "[OK] Verified Everything IPC ready ($probeOut indexed items)." -ForegroundColor Green
+    } elseif ($existingEv.is_15) {
+        Write-Host "[WARN] es IPC probe failed against Everything 1.5. Either pass '-instance 1.5a' or disable alpha_instance in Everything 1.5." -ForegroundColor Yellow
+    } else {
+        Write-Host "[WARN] es IPC probe did not respond ($probeOut). Ensure Everything tray client is running." -ForegroundColor Yellow
     }
     Write-Host "[OK] 02-search-everything completed (reused existing Everything)." -ForegroundColor Green
     exit 0
 }
 
 $buckets = & scoop bucket list 2>$null
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if (-not ($buckets -match 'extras')) {
     & scoop bucket add extras
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 & scoop install extras/everything main/everything-cli
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $evDir = Join-Path $ScoopDir 'apps\everything\current'
 $evExe = Join-Path $evDir 'Everything.exe'
 $evIni = Join-Path $evDir 'Everything.ini'
+if (-not (Test-Path -LiteralPath $evExe -PathType Leaf)) {
+    Write-Error "[ERR] Everything install did not create $evExe"
+    exit 1
+}
 
 # Stop running Everything before updating INI so it does not overwrite our config on exit
 if (Get-Process -Name 'Everything' -ErrorAction SilentlyContinue) {

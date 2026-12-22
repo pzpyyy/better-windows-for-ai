@@ -1,10 +1,20 @@
 # Changelog
 
-## Unreleased
+## v1.1.1 — 2026-12-22
 
 - `doctor` reports snapshot and report write errors and serializes a shared snapshot only once.
 - Bootstrap stops and returns the failing module's exit code. CLI setup records the installed Scoop location before installing packages and only adds Extras when requested.
 - Profile and privacy rollback previews no longer apply changes.
+- Added regression coverage for failed module exit codes, rollback dry-runs, and `doctor` write failures.
+- Simplified managed-block and Windows drive-path normalization after static analysis.
+- Asset-zone creation, backups, generated cards, and state updates now report I/O failures instead of returning success; invalid state JSON is preserved and reported.
+- Agent rule synchronization now verifies backups and writes, rolls back partial writes on failure, and reports rollback errors.
+- Agent rollback reports malformed manifests, missing backup files, and rejects backup paths that escape the selected backup folder.
+- Everything, QuickLook, and PowerToys installers now propagate package-manager failures and verify required executables before reporting success. Reused Everything installations are started before the IPC probe.
+- PowerToys setup accepts winget's no-update result only after verifying the package is already installed.
+- Doctor detects Scoop-installed applications from the saved Scoop directory, including installations outside the default user path.
+- Updated setup and release links to the independent `pzpyyy/better-windows-for-ai` repository.
+- Verification: all 25 Rust unit tests and 12 Windows integration tests pass.
 
 ## v1.1.0 — 2026-12-19
 

@@ -65,7 +65,7 @@ pub fn detect_fixed_drives() -> Vec<String> {
 }
 
 pub fn resolve_default_roots(drives: &[String], home: &Path) -> (PathBuf, PathBuf) {
-    let clean: Vec<String> = drives.iter().map(|d| d.trim().trim_end_matches(|c| c == ':' || c == '\\').to_uppercase()).filter(|d| !d.is_empty()).collect();
+    let clean: Vec<String> = drives.iter().map(|d| d.trim().trim_end_matches([':', '\\']).to_uppercase()).filter(|d| !d.is_empty()).collect();
     let non_c: Vec<&String> = clean.iter().filter(|d| d.as_str() != "C").collect();
     if non_c.is_empty() {
         let ws = home.join("AIWorkspace");
@@ -84,7 +84,7 @@ pub fn is_reparse_point(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return meta.file_attributes() & 0x0400 != 0; // FILE_ATTRIBUTE_REPARSE_POINT (junctions included)
+        meta.file_attributes() & 0x0400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT (junctions included)
     }
     #[cfg(not(windows))]
     false
@@ -108,18 +108,25 @@ fn abs(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn save_state_config(state: &Path, updates: &[(&str, String)]) -> std::io::Result<()> {
-    fs::create_dir_all(state)?;
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| format!("Could not serialize {}: {e}", path.display()))?;
+    fs::write(path, format!("{text}\n")).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+fn save_state_config(state: &Path, updates: &[(&str, String)]) -> Result<(), String> {
+    fs::create_dir_all(state).map_err(|e| format!("Could not create {}: {e}", state.display()))?;
     let cfg_path = state.join("config.json");
-    let mut cfg: Map<String, Value> = read_text_lossy(&cfg_path)
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let mut cfg: Map<String, Value> = if cfg_path.exists() {
+        let text = read_text_lossy(&cfg_path).ok_or_else(|| format!("Could not read {}", cfg_path.display()))?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| format!("Invalid {}: {e}", cfg_path.display()))?;
+        value.as_object().cloned().ok_or_else(|| format!("Expected a JSON object in {}", cfg_path.display()))?
+    } else {
+        Map::new()
+    };
     for (k, v) in updates {
         cfg.insert(k.to_string(), Value::String(v.clone()));
     }
-    fs::write(&cfg_path, format!("{}\n", serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default()))?;
-    Ok(())
+    write_json(&cfg_path, &Value::Object(cfg))
 }
 
 fn render_zone_card(zone: &Value) -> String {
@@ -171,13 +178,13 @@ fn render_root_map(data: &Value) -> String {
     lines.join("\n")
 }
 
-pub fn generate_cards(manifest_path: &Path) -> Vec<PathBuf> {
-    let Some(text) = read_text_lossy(manifest_path) else { return vec![] };
-    let Ok(data) = serde_json::from_str::<Value>(&text) else { return vec![] };
+pub fn generate_cards(manifest_path: &Path) -> Result<Vec<PathBuf>, String> {
+    let text = read_text_lossy(manifest_path).ok_or_else(|| format!("Could not read {}", manifest_path.display()))?;
+    let data = serde_json::from_str::<Value>(&text).map_err(|e| format!("Invalid {}: {e}", manifest_path.display()))?;
     let mut written = Vec::new();
     let dir = manifest_path.parent().unwrap_or(Path::new("."));
     let root_map = dir.join("ROOT_MAP.md");
-    let _ = fs::write(&root_map, render_root_map(&data));
+    fs::write(&root_map, render_root_map(&data)).map_err(|e| format!("Could not write {}: {e}", root_map.display()))?;
     written.push(root_map);
     if let Some(zs) = data.get("zones").and_then(|v| v.as_array()) {
         for z in zs {
@@ -185,20 +192,23 @@ pub fn generate_cards(manifest_path: &Path) -> Vec<PathBuf> {
                 let zr = Path::new(zroot);
                 if zr.is_dir() {
                     let card = zr.join("_ZONE.md");
-                    let _ = fs::write(&card, render_zone_card(z));
+                    fs::write(&card, render_zone_card(z)).map_err(|e| format!("Could not write {}: {e}", card.display()))?;
                     written.push(card);
                 }
             }
         }
     }
-    written
+    Ok(written)
 }
 
 fn entry(name: &str, ident: &str, cpath: &Path, tags: &[&str]) -> Value {
     json!({"name": name, "real_identity": ident, "canonical_path": cpath.to_string_lossy(), "tags": tags})
 }
 
-pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, state_dir: Option<&Path>) -> Value {
+pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, state_dir: Option<&Path>) -> Result<Value, String> {
+    if mode != "register-only" && mode != "scaffold" {
+        return Err(format!("Invalid zone mode: {mode}"));
+    }
     let hot_root = abs(hot_root);
     let cold_root = abs(cold_root);
     let ai_zone_dir = hot_root.join("10_AI_ZONES");
@@ -226,11 +236,13 @@ pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, 
         if !dry_run {
             for z in &zones {
                 if let Some(zr) = z.get("zone_root").and_then(|v| v.as_str()) {
-                    let _ = fs::create_dir_all(zr);
+                    fs::create_dir_all(zr).map_err(|e| format!("Could not create zone root {zr}: {e}"))?;
                 }
             }
-            let _ = fs::create_dir_all(cold_root.join("90_ARCHIVE").join("Bak"));
-            let _ = fs::create_dir_all(cold_root.join("90_ARCHIVE").join("quarantine"));
+            let bak = cold_root.join("90_ARCHIVE").join("Bak");
+            fs::create_dir_all(&bak).map_err(|e| format!("Could not create {}: {e}", bak.display()))?;
+            let quarantine = cold_root.join("90_ARCHIVE").join("quarantine");
+            fs::create_dir_all(&quarantine).map_err(|e| format!("Could not create {}: {e}", quarantine.display()))?;
         }
     } else {
         let mut existing: Vec<Value> = Vec::new();
@@ -240,7 +252,11 @@ pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, 
             if !rdir.is_dir() {
                 continue;
             }
-            let mut children: Vec<PathBuf> = fs::read_dir(rdir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            let read_dir = fs::read_dir(rdir).map_err(|e| format!("Could not read {}: {e}", rdir.display()))?;
+            let mut children = Vec::new();
+            for child in read_dir {
+                children.push(child.map_err(|e| format!("Could not read an entry in {}: {e}", rdir.display()))?.path());
+            }
             children.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
             for child in children {
                 let name = child.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -280,15 +296,16 @@ pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, 
     });
 
     if !dry_run {
-        let _ = fs::create_dir_all(&ai_zone_dir);
+        fs::create_dir_all(&ai_zone_dir).map_err(|e| format!("Could not create {}: {e}", ai_zone_dir.display()))?;
         if manifest_path.is_file() {
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.6f").to_string();
-            let _ = fs::copy(&manifest_path, ai_zone_dir.join(format!("asset-tree.json.{stamp}.bak")));
+            let backup = ai_zone_dir.join(format!("asset-tree.json.{stamp}.bak"));
+            fs::copy(&manifest_path, &backup).map_err(|e| format!("Could not back up {} to {}: {e}", manifest_path.display(), backup.display()))?;
         }
-        let _ = fs::write(&manifest_path, format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()));
-        generate_cards(&manifest_path);
+        write_json(&manifest_path, &manifest)?;
+        generate_cards(&manifest_path)?;
         if let Some(st) = state_dir {
-            let _ = save_state_config(
+            save_state_config(
                 st,
                 &[
                     ("root_map", ai_zone_dir.join("ROOT_MAP.md").to_string_lossy().to_string()),
@@ -296,17 +313,17 @@ pub fn init_zones(hot_root: &Path, cold_root: &Path, mode: &str, dry_run: bool, 
                     ("hot_root", hot_root.to_string_lossy().to_string()),
                     ("cold_root", cold_root.to_string_lossy().to_string()),
                 ],
-            );
+            )?;
         }
     }
 
-    json!({
+    Ok(json!({
         "dry_run": dry_run,
         "mode": mode,
         "manifest_path": manifest_path.to_string_lossy(),
         "root_map": ai_zone_dir.join("ROOT_MAP.md").to_string_lossy(),
         "zone_count": manifest.get("zones").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
-    })
+    }))
 }
 
 pub fn find_entries(manifest: &Value, query: &str) -> Vec<Value> {
@@ -491,12 +508,23 @@ pub fn run(args: &[String]) -> i32 {
         let (dhot, dcold) = resolve_default_roots(&detect_fixed_drives(), &home_dir());
         let hot = if hot_root.is_empty() { dhot } else { PathBuf::from(hot_root) };
         let cold = if cold_root.is_empty() { dcold } else { PathBuf::from(cold_root) };
-        let mut res = init_zones(&hot, &cold, &mode, dry_run, Some(&state_dir));
+        let mut res = match init_zones(&hot, &cold, &mode, dry_run, Some(&state_dir)) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("[ERR] zone init failed: {error}");
+                return 1;
+            }
+        };
         if !shim_dir.is_empty() && !dry_run {
             let mp = res.get("manifest_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if let Ok(shim) = install_zone_shim(Path::new(&shim_dir), Path::new(&mp)) {
-                res.as_object_mut().map(|m| m.insert("shim".into(), Value::String(shim.to_string_lossy().to_string())));
-            }
+            let shim = match install_zone_shim(Path::new(&shim_dir), Path::new(&mp)) {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("[ERR] Could not install zone shim: {error}");
+                    return 1;
+                }
+            };
+            res.as_object_mut().map(|m| m.insert("shim".into(), Value::String(shim.to_string_lossy().to_string())));
         }
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         return 0;
@@ -546,9 +574,16 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         "cards" => {
-            let written = generate_cards(&manifest_path);
-            println!("[OK] Regenerated {} markdown card(s).", written.len());
-            0
+            match generate_cards(&manifest_path) {
+                Ok(written) => {
+                    println!("[OK] Regenerated {} markdown card(s).", written.len());
+                    0
+                }
+                Err(error) => {
+                    eprintln!("[ERR] {error}");
+                    1
+                }
+            }
         }
         "audit" => {
             let res = audit_manifest(&data);
@@ -604,7 +639,7 @@ mod tests {
         fs::create_dir_all(hot.join("10_AI_ZONES")).unwrap();
         fs::create_dir_all(&cold).unwrap();
         let state = base.join("state");
-        let res = init_zones(&hot, &cold, "register-only", false, Some(&state));
+        let res = init_zones(&hot, &cold, "register-only", false, Some(&state)).unwrap();
         assert_eq!(res["dry_run"], json!(false));
         let mp = PathBuf::from(res["manifest_path"].as_str().unwrap());
         assert!(mp.is_file());
@@ -625,10 +660,33 @@ mod tests {
         let base = tmp_base("dry");
         let hot = base.join("D");
         let cold = base.join("E");
-        let res = init_zones(&hot, &cold, "scaffold", true, None);
+        let res = init_zones(&hot, &cold, "scaffold", true, None).unwrap();
         assert_eq!(res["zone_count"], json!(7));
         assert!(!hot.join("20_PROJECTS").exists());
         assert!(!cold.join("90_ARCHIVE").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn init_reports_state_write_failures() {
+        let base = tmp_base("state-error");
+        let hot = base.join("D");
+        let state_file = base.join("state-file");
+        fs::write(&state_file, "not a directory").unwrap();
+        let result = init_zones(&hot, &hot, "register-only", false, Some(&state_file));
+        assert!(result.unwrap_err().contains("Could not create"), "state write failure must be returned");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_config_is_preserved_and_reported() {
+        let base = tmp_base("config-error");
+        let state = base.join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("config.json"), "{invalid").unwrap();
+        let result = save_state_config(&state, &[("root_map", "test".into())]);
+        assert!(result.unwrap_err().contains("Invalid"), "invalid config must not be silently overwritten");
+        assert_eq!(fs::read_to_string(state.join("config.json")).unwrap(), "{invalid");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -639,7 +697,7 @@ mod tests {
         let cold = base.join("E");
         fs::create_dir_all(&hot).unwrap();
         fs::create_dir_all(&cold).unwrap();
-        let res = init_zones(&hot, &cold, "scaffold", false, None);
+        let res = init_zones(&hot, &cold, "scaffold", false, None).unwrap();
         let mp = PathBuf::from(res["manifest_path"].as_str().unwrap());
         let data: Value = serde_json::from_str(&fs::read_to_string(&mp).unwrap()).unwrap();
         let clean = audit_manifest(&data);
@@ -662,7 +720,7 @@ mod tests {
         let cold = base.join("E");
         fs::create_dir_all(&hot).unwrap();
         fs::create_dir_all(&cold).unwrap();
-        let res = init_zones(&hot, &cold, "scaffold", false, None);
+        let res = init_zones(&hot, &cold, "scaffold", false, None).unwrap();
         let data: Value = serde_json::from_str(&fs::read_to_string(res["manifest_path"].as_str().unwrap()).unwrap()).unwrap();
         let hits = find_entries(&data, "archive");
         assert!(!hits.is_empty());

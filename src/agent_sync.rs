@@ -46,9 +46,7 @@ pub fn strip_managed_block(existing: &str) -> (String, bool) {
     let mut before = &existing[..s];
     let mut after = &existing[e..];
     let dbl = format!("{eol}{eol}");
-    if before.ends_with(dbl.as_str()) {
-        before = &before[..before.len() - eol.len()];
-    } else if before.ends_with(eol) && after.trim().is_empty() {
+    if before.ends_with(dbl.as_str()) || (before.ends_with(eol) && after.trim().is_empty()) {
         before = &before[..before.len() - eol.len()];
     }
     if let Some(rest) = after.strip_prefix(eol) {
@@ -67,7 +65,7 @@ pub fn strip_managed_block(existing: &str) -> (String, bool) {
             format!("{before}{eol}")
         }
     } else {
-        after.trim_start_matches(|c| c == '\r' || c == '\n').to_string()
+        after.trim_start_matches(['\r', '\n']).to_string()
     };
     (result, true)
 }
@@ -143,55 +141,99 @@ pub fn render_snippet(root_map: &str, scoop_dir: &str, clis: &[String]) -> Strin
     tpl.replace("{root_map}", root).replace("{scoop_dir}", scoop).replace("{clis}", &clis_s)
 }
 
-pub fn sync_agents(targets: &[Target], snippet: &str, backup_root: &Path, dry_run: bool) -> Value {
+pub fn sync_agents(targets: &[Target], snippet: &str, backup_root: &Path, dry_run: bool) -> Result<Value, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.6f").to_string();
     let bdir = backup_root.join(&stamp);
     let mut entries: Vec<Value> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let mut planned = Vec::new();
     for (idx, t) in targets.iter().enumerate() {
         let existed = t.path.is_file();
-        let old = if existed {
-            match fs::read(&t.path).ok().and_then(|b| String::from_utf8(b).ok()) {
-                Some(s) => s,
-                None => {
-                    // Non-UTF-8 rule file (e.g. GBK/ANSI): never treat as empty and overwrite it.
-                    skipped.push(t.path.to_string_lossy().to_string());
-                    continue;
-                }
+        let old_bytes = if existed {
+            match fs::read(&t.path) {
+                Ok(bytes) => match String::from_utf8(bytes.clone()) {
+                    Ok(s) => (s, bytes),
+                    Err(_) => {
+                        skipped.push(t.path.to_string_lossy().to_string());
+                        continue;
+                    }
+                },
+                Err(error) => return Err(format!("Could not read {}: {error}", t.path.display())),
             }
         } else {
-            String::new()
+            (String::new(), Vec::new())
         };
-        let new = merge_managed_block(&old, snippet);
+        let new = merge_managed_block(&old_bytes.0, snippet);
         let mut backup_rel = String::new();
+        if existed {
+            let fname = t.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            backup_rel = format!("{:02}-{}-{}.bak", idx, t.name, fname);
+        }
+        planned.push((t, existed, old_bytes.1, new.into_bytes(), backup_rel));
+    }
+    if !dry_run && !planned.is_empty() {
+        fs::create_dir_all(&bdir).map_err(|e| format!("Could not create backup directory {}: {e}", bdir.display()))?;
+        for (t, existed, old, _, backup_rel) in &planned {
+            if *existed {
+                fs::write(bdir.join(backup_rel), old)
+                    .map_err(|e| format!("Could not back up {}: {e}", t.path.display()))?;
+            }
+        }
+    }
+    let mut applied: Vec<(PathBuf, bool, Vec<u8>)> = Vec::new();
+    for (t, existed, old, new, backup_rel) in planned {
         if !dry_run {
-            let _ = fs::create_dir_all(&bdir);
-            if existed {
-                let fname = t.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                backup_rel = format!("{:02}-{}-{}.bak", idx, t.name, fname);
-                let _ = fs::copy(&t.path, bdir.join(&backup_rel));
+            let result = (|| {
+                if let Some(parent) = t.path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&t.path, &new)
+            })();
+            if let Err(error) = result {
+                let restore_error = if existed {
+                    fs::write(&t.path, &old).err()
+                } else {
+                    fs::remove_file(&t.path).err().filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+                };
+                let mut errors = vec![format!("Could not write {}: {error}", t.path.display())];
+                if let Some(restore_error) = restore_error {
+                    errors.push(format!("Could not restore {}: {restore_error}", t.path.display()));
+                }
+                for (path, was_present, original) in applied.into_iter().rev() {
+                    let rollback = if was_present { fs::write(&path, original) } else { fs::remove_file(&path) };
+                    if let Err(rollback_error) = rollback {
+                        errors.push(format!("Could not roll back {}: {rollback_error}", path.display()));
+                    }
+                }
+                return Err(errors.join("; "));
             }
-            if let Some(parent) = t.path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(&t.path, new.as_bytes());
+            applied.push((t.path.clone(), existed, old));
         }
         entries.push(json!({"name": t.name, "target": t.path.to_string_lossy(), "existed": existed, "backup_file": backup_rel}));
     }
     if !dry_run && !entries.is_empty() {
-        let _ = fs::create_dir_all(&bdir);
         let manifest = json!({"timestamp": stamp, "entries": entries});
-        let _ = fs::write(bdir.join("manifest.json"), format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()));
+        let text = serde_json::to_string_pretty(&manifest).map_err(|e| format!("Could not serialize agent-sync backup manifest: {e}"))?;
+        if let Err(error) = fs::write(bdir.join("manifest.json"), format!("{text}\n")) {
+            let mut errors = vec![format!("Could not write backup manifest: {error}")];
+            for (path, existed, original) in applied.into_iter().rev() {
+                let rollback = if existed { fs::write(&path, original) } else { fs::remove_file(&path) };
+                if let Err(rollback_error) = rollback {
+                    errors.push(format!("Could not roll back {}: {rollback_error}", path.display()));
+                }
+            }
+            return Err(errors.join("; "));
+        }
     }
     let targets_out: Vec<String> = entries.iter().map(|e| e.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
-    json!({
+    Ok(json!({
         "dry_run": dry_run,
         "backup_id": if !dry_run && !entries.is_empty() { stamp } else { String::new() },
         "updated_count": entries.len(),
         "targets": targets_out,
         "skipped": skipped,
         "skipped_count": skipped.len(),
-    })
+    }))
 }
 
 pub fn rollback_sync(backup_root: &Path, backup_id: &str, hard_restore: bool) -> Value {
@@ -223,26 +265,56 @@ pub fn rollback_sync(backup_root: &Path, backup_id: &str, hard_restore: bool) ->
     if !mfile.is_file() {
         return json!({"restored_count": 0, "error": format!("Manifest missing: {}", mfile.to_string_lossy())});
     }
-    let data: Value = read_text_lossy(&mfile).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let Some(text) = read_text_lossy(&mfile) else {
+        return json!({"restored_count": 0, "error": format!("Could not read manifest: {}", mfile.display())});
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(data) => data,
+        Err(error) => return json!({"restored_count": 0, "error": format!("Invalid manifest {}: {error}", mfile.display())}),
+    };
+    let Some(entries) = data.get("entries").and_then(|v| v.as_array()) else {
+        return json!({"restored_count": 0, "error": format!("Manifest has no entries array: {}", mfile.display())});
+    };
     let mut restored = 0u32;
-    if let Some(entries) = data.get("entries").and_then(|v| v.as_array()) {
-        for entry in entries {
+    let mut errors = Vec::new();
+    for entry in entries {
             let target = entry.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            if target.is_empty() {
+                errors.push("Manifest entry has no target path".to_string());
+                continue;
+            }
             let tpath = Path::new(target);
             let existed = entry.get("existed").and_then(|v| v.as_bool()).unwrap_or(false);
             if hard_restore {
                 if existed {
-                    let bak = bdir.join(entry.get("backup_file").and_then(|v| v.as_str()).unwrap_or(""));
-                    if bak.is_file() {
-                        if let Some(p) = tpath.parent() {
-                            let _ = fs::create_dir_all(p);
+                    let backup_file = entry.get("backup_file").and_then(|v| v.as_str()).unwrap_or("");
+                    let backup_path = Path::new(backup_file);
+                    if backup_file.is_empty()
+                        || backup_path.components().count() != 1
+                        || !backup_path.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                    {
+                        errors.push(format!("Invalid backup file path in manifest for {}", tpath.display()));
+                        continue;
+                    }
+                    let bak = bdir.join(backup_path);
+                    if !bak.is_file() {
+                        errors.push(format!("Backup file missing: {}", bak.display()));
+                        continue;
+                    }
+                    if let Some(p) = tpath.parent() {
+                        if let Err(error) = fs::create_dir_all(p) {
+                            errors.push(format!("Could not create {}: {error}", p.display()));
+                            continue;
                         }
-                        if fs::copy(&bak, tpath).is_ok() {
-                            restored += 1;
-                        }
+                    }
+                    match fs::copy(&bak, tpath) {
+                        Ok(_) => restored += 1,
+                        Err(error) => errors.push(format!("Could not restore {}: {error}", tpath.display())),
                     }
                 } else if tpath.is_file() && fs::remove_file(tpath).is_ok() {
                     restored += 1;
+                } else if tpath.is_file() {
+                    errors.push(format!("Could not remove {}", tpath.display()));
                 }
                 continue;
             }
@@ -250,24 +322,35 @@ pub fn rollback_sync(backup_root: &Path, backup_id: &str, hard_restore: bool) ->
             if !tpath.is_file() {
                 continue;
             }
-            let current = match fs::read(tpath).ok().and_then(|b| String::from_utf8(b).ok()) {
-                Some(s) => s,
-                None => continue, // non-UTF-8: leave untouched
+            let current = match fs::read(tpath) {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(_) => continue, // non-UTF-8: leave untouched
+                },
+                Err(error) => {
+                    errors.push(format!("Could not read {}: {error}", tpath.display()));
+                    continue;
+                }
             };
             let (stripped, found) = strip_managed_block(&current);
             if !found {
                 continue;
             }
             if stripped.trim().is_empty() && !existed {
-                let _ = fs::remove_file(tpath);
+                if let Err(error) = fs::remove_file(tpath) {
+                    errors.push(format!("Could not remove {}: {error}", tpath.display()));
+                    continue;
+                }
             } else {
-                let _ = fs::write(tpath, stripped.as_bytes());
+                if let Err(error) = fs::write(tpath, stripped.as_bytes()) {
+                    errors.push(format!("Could not write {}: {error}", tpath.display()));
+                    continue;
+                }
             }
             restored += 1;
-        }
     }
     let bname = bdir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    json!({"backup_id": bname, "restored_count": restored, "mode": if hard_restore { "hard-restore" } else { "strip-block" }})
+    json!({"backup_id": bname, "restored_count": restored, "mode": if hard_restore { "hard-restore" } else { "strip-block" }, "errors": errors})
 }
 
 fn opt_val(args: &[String], i: &mut usize) -> Option<String> {
@@ -334,14 +417,20 @@ pub fn run(args: &[String]) -> i32 {
             let rm = if !root_map.is_empty() { root_map } else { cfg.get("root_map").and_then(|v| v.as_str()).unwrap_or("").to_string() };
             let sd = if !scoop_dir.is_empty() { scoop_dir } else { cfg.get("scoop_dir").and_then(|v| v.as_str()).unwrap_or("").to_string() };
             let snippet = render_snippet(&rm, &sd, &clis);
-            let res = sync_agents(&targets, &snippet, &broot, dry_run);
+            let res = match sync_agents(&targets, &snippet, &broot, dry_run) {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("[ERR] agent-sync failed: {error}");
+                    return 1;
+                }
+            };
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
             0
         }
         "rollback" => {
             let res = rollback_sync(&broot, &backup_id, hard_restore);
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
-            if res.get("error").is_some() { 1 } else { 0 }
+            if res.get("error").is_some() || res.get("errors").and_then(|v| v.as_array()).is_some_and(|v| !v.is_empty()) { 1 } else { 0 }
         }
         other => {
             eprintln!("[ERR] usage: baw agent-sync [--state-dir DIR] <sync|rollback> [...]  (unknown: {other})");
@@ -401,7 +490,7 @@ mod tests {
             Target { name: "dsh".into(), path: existing.clone() },
         ];
         let broot = base.join("backups");
-        let res = sync_agents(&targets, "managed snippet", &broot, false);
+        let res = sync_agents(&targets, "managed snippet", &broot, false).unwrap();
         assert_eq!(res["updated_count"], json!(2));
         assert!(created.is_file() && fs::read_to_string(&created).unwrap().contains(BEGIN_MARKER));
         let merged = fs::read_to_string(&existing).unwrap();
@@ -420,7 +509,7 @@ mod tests {
         fs::write(&target, "base rules\n").unwrap();
         let targets = vec![Target { name: "dsh".into(), path: target.clone() }];
         let broot = base.join("backups");
-        let res = sync_agents(&targets, "managed snippet", &broot, false);
+        let res = sync_agents(&targets, "managed snippet", &broot, false).unwrap();
         assert_eq!(res["updated_count"], json!(1));
         let mut s = fs::read_to_string(&target).unwrap();
         s.push_str("user edit after sync\n");
@@ -440,11 +529,66 @@ mod tests {
         let target = base.join("CLAUDE.md");
         let targets = vec![Target { name: "claude".into(), path: target.clone() }];
         let broot = base.join("backups");
-        let res = sync_agents(&targets, "managed snippet", &broot, true);
+        let res = sync_agents(&targets, "managed snippet", &broot, true).unwrap();
         assert_eq!(res["updated_count"], json!(1));
         assert_eq!(res["backup_id"], json!(""));
         assert!(!target.exists());
         assert!(!broot.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn backup_failure_leaves_agent_rules_unchanged() {
+        let base = tmp_base("backup-error");
+        let target = base.join("CLAUDE.md");
+        fs::write(&target, "original rules\n").unwrap();
+        let backup_root = base.join("backup-file");
+        fs::write(&backup_root, "not a directory").unwrap();
+        let result = sync_agents(
+            &[Target { name: "claude".into(), path: target.clone() }],
+            "managed snippet",
+            &backup_root,
+            false,
+        );
+        assert!(result.unwrap_err().contains("Could not create backup directory"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original rules\n");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rollback_reports_invalid_manifest_without_mutating_targets() {
+        let base = tmp_base("invalid-manifest");
+        let bdir = base.join("backups").join("broken");
+        fs::create_dir_all(&bdir).unwrap();
+        fs::write(bdir.join("manifest.json"), "{invalid").unwrap();
+        let result = rollback_sync(&base.join("backups"), "broken", true);
+        assert_eq!(result["restored_count"], json!(0));
+        assert!(result["error"].as_str().unwrap().contains("Invalid manifest"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hard_rollback_reports_missing_backup_file() {
+        let base = tmp_base("missing-backup");
+        let backup_root = base.join("backups");
+        let bdir = backup_root.join("missing");
+        fs::create_dir_all(&bdir).unwrap();
+        let target = base.join("CLAUDE.md");
+        fs::write(&target, "updated rules\n").unwrap();
+        let manifest = json!({
+            "entries": [{
+                "target": target,
+                "existed": true,
+                "backup_file": "CLAUDE.md.bak"
+            }]
+        });
+        fs::write(bdir.join("manifest.json"), serde_json::to_string(&manifest).unwrap()).unwrap();
+
+        let result = rollback_sync(&backup_root, "missing", true);
+
+        assert_eq!(result["restored_count"], json!(0));
+        assert!(result["errors"][0].as_str().unwrap().contains("Backup file missing"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "updated rules\n");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -474,7 +618,7 @@ mod tests {
         let ok = base.join("ok.md");
         let targets = vec![Target { name: "gbk".into(), path: gbk.clone() }, Target { name: "ok".into(), path: ok.clone() }];
         let broot = base.join("backups");
-        let res = sync_agents(&targets, "managed snippet", &broot, false);
+        let res = sync_agents(&targets, "managed snippet", &broot, false).unwrap();
         assert_eq!(res["updated_count"], json!(1), "{res}");
         assert_eq!(res["skipped_count"], json!(1), "{res}");
         assert_eq!(fs::read(&gbk).unwrap(), gbk_bytes, "non-UTF-8 rule file must stay byte-identical");

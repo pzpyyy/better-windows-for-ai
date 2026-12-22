@@ -33,7 +33,7 @@ fn version_flag_prints_version() {
     let out = baw().arg("--version").output().unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.trim().starts_with("baw 1.1.0"), "got: {s}");
+    assert!(s.trim().starts_with("baw 1.1.1"), "got: {s}");
 }
 
 #[test]
@@ -77,10 +77,43 @@ fn python_helpers_are_gone_and_docs_agree_on_version() {
         assert!(!root.join(rel).exists(), "python script should be removed: {rel}");
     }
     let plugin: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
-    assert_eq!(plugin["version"], "1.1.0");
+    assert_eq!(plugin["version"], "1.1.1");
+    assert_eq!(plugin["homepage"], "https://github.com/pzpyyy/better-windows-for-ai");
+    assert_eq!(plugin["repository"], "https://github.com/pzpyyy/better-windows-for-ai");
     assert_eq!(plugin["name"], "better-ai-windows");
     let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(cargo.contains("version = \"1.1.0\""));
+    assert!(cargo.contains("version = \"1.1.1\""));
+    for rel in [
+        "README.md",
+        "README.en.md",
+        "bootstrap.ps1",
+        "scripts/modules/02-search-everything.ps1",
+        "scripts/modules/04-mac-feel.ps1",
+    ] {
+        let text = fs::read_to_string(root.join(rel)).unwrap();
+        if ["README.md", "README.en.md", "bootstrap.ps1"].contains(&rel) {
+            assert!(
+                text.contains("https://github.com/pzpyyy/better-windows-for-ai"),
+                "{rel} must point to the maintained repository"
+            );
+        }
+    }
+    for rel in [
+        "scripts/modules/01-cli-scoop.ps1",
+        "scripts/modules/02-search-everything.ps1",
+        "scripts/modules/04-mac-feel.ps1",
+    ] {
+        let text = fs::read_to_string(root.join(rel)).unwrap();
+        assert!(
+            text.contains("if ($LASTEXITCODE -ne 0)"),
+            "{rel} must propagate native package-manager failures"
+        );
+    }
+    let mac_feel = fs::read_to_string(root.join("scripts/modules/04-mac-feel.ps1")).unwrap();
+    assert!(
+        mac_feel.contains("winget list --id Microsoft.PowerToys"),
+        "PowerToys setup must accept an already-installed package when no update is available"
+    );
     for rel in ["SKILL.md", "README.md", "README.en.md", "skills/better-ai-windows/SKILL.md"] {
         let text = fs::read_to_string(root.join(rel)).unwrap();
         assert!(!text.contains("doctor.py"), "{rel} still references doctor.py");

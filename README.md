@@ -5,7 +5,8 @@
 [![Rust core](https://img.shields.io/badge/Core-Rust%20baw.exe-B7410E.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **让任意 Windows 10/11 电脑，在一次对话里进化成直逼 MacBook、让所有 AI Coding Agent 如鱼得水的满血工作站。**  
+> **v1.1.1 独立维护版**：保留上游完整源码与历史 changelog，修复安装失败未正确报错、Scoop 路径处理和回滚预览误改配置等问题。
+> **让任意 Windows 10/11 电脑，在一次对话里进化成直逼 MacBook、让所有 AI Coding Agent 如鱼得水的满血工作站。**
 > **通吃**：Claude Code · Antigravity · OpenAI Codex · Cursor · Windsurf · Cline · DeepSeek Harness (DSH)  
 > [English README](README.en.md)
 
@@ -18,15 +19,15 @@
 你不需要啃几千字配置教程，也不用盲跑黑盒批处理。打开你正在用的**任意 AI Coding Agent**，把下面这句话发给它：
 
 ```text
-请克隆并阅读 https://github.com/ziqingziqing/better-ai-windows 里的 SKILL.md，
+请克隆并阅读 https://github.com/pzpyyy/better-windows-for-ai 里的 SKILL.md，
 先帮我的电脑做一次只读体检，再问我偏好，然后一步步把我的 Windows 升级为更强的 AI Windows。
 ```
 
 也可以直接本地跑只读体检（`bootstrap.ps1` 会自动找 `baw.exe`；找不到但装了 Rust 就用 `cargo build --release` 自动编）：
 
 ```powershell
-git clone https://github.com/ziqingziqing/better-ai-windows.git
-cd better-ai-windows
+git clone https://github.com/pzpyyy/better-windows-for-ai.git
+cd better-windows-for-ai
 powershell -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DoctorOnly
 ```
 
@@ -39,6 +40,16 @@ baw --version
 ```
 
 ---
+
+## v1.1.1 修复与优化
+
+- `doctor` 在快照或报告写入失败时返回错误，避免命令以成功状态结束；同次运行只序列化一次快照。
+- Bootstrap 遇到模块错误会立即停止并返回对应退出码；Scoop 初始化会验证实际安装路径，并仅在所选软件包需要时添加 Extras。
+- PowerShell Profile 与隐私设置的回滚预览只报告计划，不写入或恢复配置。
+- 资产区与 Agent 同步会检查文件备份和写入结果；Everything、QuickLook、PowerToys 安装错误会正确传递，不再误报成功。
+- 体检会按配置记录的 Scoop 路径识别安装的软件，支持 Scoop 位于非默认盘符。
+- 旧版本日志与完整源码均保留；后续克隆和发行统一指向本独立仓库。
+- **验证**：25 个 Rust 单元测试与 12 个 Windows 集成测试全部通过。
 
 ## v1.1 新变化
 

@@ -5,7 +5,8 @@
 [![Rust core](https://img.shields.io/badge/Core-Rust%20baw.exe-B7410E.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Turn any Windows 10/11 PC into a MacBook-grade, Agent-native workstation in one conversation.**  
+> **v1.1.1 independent maintenance release**: keeps the full upstream source and changelog while fixing install error handling, Scoop path setup, and rollback previews that could modify settings.
+> **Turn any Windows 10/11 PC into a MacBook-grade, Agent-native workstation in one conversation.**
 > **Works across**: Claude Code · Antigravity · OpenAI Codex · Cursor · Windsurf · Cline · DeepSeek Harness (DSH)  
 > [简体中文 README](README.md)
 
@@ -18,15 +19,15 @@
 Hand this prompt to **any AI Coding Agent** running on your Windows PC:
 
 ```text
-Clone and read SKILL.md from https://github.com/ziqingziqing/better-ai-windows.
+Clone and read SKILL.md from https://github.com/pzpyyy/better-windows-for-ai.
 First run a read-only doctor check on my Windows PC, ask my preferences, and then upgrade my machine step by step.
 ```
 
 Or run the read-only doctor check directly from PowerShell (`bootstrap.ps1` looks for `baw.exe` and, if Rust is installed, builds it with `cargo build --release`):
 
 ```powershell
-git clone https://github.com/ziqingziqing/better-ai-windows.git
-cd better-ai-windows
+git clone https://github.com/pzpyyy/better-windows-for-ai.git
+cd better-windows-for-ai
 powershell -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DoctorOnly
 ```
 
@@ -39,6 +40,16 @@ baw --version
 ```
 
 ---
+
+## v1.1.1 Fixes and Improvements
+
+- `doctor` now fails when snapshot or report writes fail and serializes a snapshot only once per run.
+- Bootstrap stops on module failures and preserves their exit codes; Scoop setup verifies the active install path and adds Extras only when a selected package needs it.
+- Profile and privacy rollback previews report planned actions without applying them.
+- Zone and agent-sync operations check backup/write results; Everything, QuickLook, and PowerToys installer failures now propagate instead of reporting success.
+- Doctor detects Scoop-installed apps using the configured Scoop directory, including installs outside the default user path.
+- The full source and earlier changelog entries remain intact; clone and release links now target this independent repository.
+- **Verification**: all 25 Rust unit tests and 12 Windows integration tests pass.
 
 ## What's new in v1.1
 
